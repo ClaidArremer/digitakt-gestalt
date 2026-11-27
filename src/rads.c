@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * RADS: Geiger Counter-style digital destruction on the Digitakt mk1's master output (OS 1.53 and
- * 1.54), after RADS for Max for Live (itself inspired by the WMD Geiger Counter). By Robbie. It began
- * as the Digitone GESTALT's RADS; here it runs in GESTALT's chain (pump.c), set up by pumpdt.c's page.
- * The wave tables are GESTALT's own (tools/make_tables.py).
+ * RADS: Geiger Counter-style digital destruction on everything the Digitone plays, after RADS
+ * for Max for Live (itself after the WMD Geiger Counter and Geiger Counter Pro). Digitone mk1 /
+ * Keys, OS 1.43 and 1.44. By Robbie. Runs as core-dn1 4.0's insert audio, through PUMP's owner
+ * (pump.c), in PUMP's place when SETTINGS > MASTER FX is RADS; pumpctl.c draws its page and keeps
+ * its settings.
  *
  * PUMP 4.0: RADS runs first in PUMP's chain (pump.c's pm_insert), the compressor after it; the page
  * (pumpctl.c) sets digirads_active from TABLE (OFF: RADS fades out and leaves the chain). PUMP 3.0's
@@ -15,7 +16,7 @@
  * ceiling at about -1 dBFS. Stereo (4.4; 4.0 to 4.3 ran the effect once on L + R, as the pedal is
  * mono).
  *
- *   TABLE (A) the wave table, 0..511: 00..FF musical, 00...FF. broken.
+ *   TABLE (A) the wave table, 0..511: 00..FF the classic tables, 00...FF. the Pro's.
  *   DRIVE (B) the preamp, -12 .. +51.5 dB in half dBs (0 dB to start).
  *   SRR   (C) sample rate reduction, a sample and hold, 200 Hz .. 48 kHz (127: off).
  *   BLEND (D) dry / wet.

@@ -59,7 +59,7 @@
 int digipump_on = 1;                /* COMP above OFF (pumpctl.c sets it from COMP) */
 int digipump_squash = 80;           /* COMP */
 int digipump_pump = 63;             /* REL: stored as 127 - the knob; mid = GLUE */
-int digipump_warm = 0;              /* WRM: gone in 4.0 (RADS's tables took its place), fixed 0 */
+int digipump_warm = 0;              /* WRM: 0..127 (GESTALT 1.0: back on PUMP's page) */
 int digipump_mix = 127;             /* MIX: gone in 4.0, fixed fully wet */
 int digipump_atk = 6;               /* ATK: gone from the page in 4.0, fixed at 6 */
 int digipump_out = 64;              /* OUT: 64 = 0 dB; on RADS and the compressor alike */
@@ -79,6 +79,8 @@ static int pm_wet;                  /* 0..4096: the on/off crossfade */
 static int pm_ef, pm_es;            /* fast / slow gain reduction, lu Q12 */
 static int pm_g = 4096;             /* gain applied at the end of last block */
 static int pm_hold, pm_held;        /* ATK: blocks left to hold; a hit is under way */
+static int pm_gfold = 1;            /* pm_g has OUT folded in (no WRM last block) */
+static int pm_og = 4096;            /* OUT after WRM's grit, at the end of last block (Q12) */
 
 /* OUT: 0..127 -> lu: 64 = 0 dB, 0 = -32 dB (0.5 dB a step), 127 = +6 dB */
 static int pm_out_lu(int v)
@@ -142,6 +144,20 @@ static inline int pm_ceil(int x)
 static inline int pm_step(int e, int t, int c)
 {
     return e + (((t - e) >> 9) * c >> 6);
+}
+
+/* WRM's soft clipper (PUMP for Digitakt 1.4's) on one 24-bit input sample x, gd the gain times the
+ * drive (Q12): v = x * gd in 16 bits (full scale 32767), y = (3 v - v^3) / 2, held at full scale
+ * beyond. 3 multiplies, the gain's included. */
+static inline int pm_warm(int x, int gd)
+{
+    int v = ((x >> 8) * (gd >> 4)) >> 8, c;     /* < 2^15 * 2^15 */
+    if (v >= 32767)
+        return 0x7fff00;
+    if (v <= -32767)
+        return -0x7fff00;
+    c = (((v * v) >> 15) * v) >> 15;                    /* v^3 */
+    return (3 * v - c) * 128;                           /* /2, back to 24 bits */
 }
 
 /* A state-variable filter (Chamberlin): low += f band; high = x - low - q band;
@@ -222,7 +238,7 @@ static int pm_frames(const int32_t *in, int32_t *out, int g, int dg, int nr, str
 static void pm_block(const int32_t *in, int32_t *out)
 {
     int i, peak, lvl, over, gr, grt, gr_s, w, s, thr, mk;
-    int g, gm, dg, nr, mixw, og;
+    int g, gm, dg, nr, mixw, og, k, fold;
     int sq = digipump_squash, pmp = digipump_pump;
 
     /* the on/off crossfade; fully off and settled with OUT at 0 dB: true bypass. OUT is not
@@ -254,6 +270,7 @@ static void pm_block(const int32_t *in, int32_t *out)
             out += 2;
         }
         pm_g = go;
+        pm_gfold = 1;
         pm_ef = pm_es = 0;
         pm_hp.lo = pm_hp.bd = 0;
         pm_peak = 0;
@@ -322,14 +339,22 @@ static void pm_block(const int32_t *in, int32_t *out)
     mixw = (mixw * pm_wet) >> 12;
     gm = 4096 + (((g - 4096) * mixw) >> 12);
 
-    /* OUT folds into the gain (free; 4.4: no WRM, so always) */
+    /* OUT. With no WRM it folds into the gain (free: the fast loop, pumploop.s); with WRM it comes
+     * after the grit (a multiply a sample), as in PUMP for Digitakt 1.4 */
+    k = (digipump_warm * mixw) / 127;                   /* WRM, faded with PUMP: 0..4095 */
     og = digipump_out == 64 ? 4096 : pm_exp2(pm_out_lu(digipump_out));
-    gm = (gm * og) >> 12;
+    fold = k <= 0;
+    if (fold)
+        gm = (gm * og) >> 12;
 
     /* ramp from last block's gain to this one: across the 32 frames when it
      * rises (release: smooth), across the first 8 when it falls (attack: the
-     * block's own peak is caught before it reaches the ceiling) */
+     * block's own peak is caught before it reaches the ceiling). WRM on or off since: last
+     * block's gain into this block's terms first. */
     g = pm_g;
+    if (fold != pm_gfold)
+        g = fold ? (g * og) >> 12 : (g << 12) / og;
+    pm_gfold = fold;
     if (gm < g) {
         nr = 8;
         dg = (gm - g) >> 3;
@@ -340,7 +365,36 @@ static void pm_block(const int32_t *in, int32_t *out)
     pm_g = gm;
 
 
-    peak = pm_frames(in, out, g, dg, nr, &pm_hp);
+    if (fold) {
+        peak = pm_frames(in, out, g, dg, nr, &pm_hp);
+    } else {
+        /* WRM: drive D (Q12) from 2/3 at k = 0 to 8/3 at full WRM (+12 dB) into f(v) = 1.5 v - 0.5 v^3,
+         * held at +-1 beyond; the gain folds into the drive (gd = g * D), ramped with g */
+        int dq = 2731 + 2 * k;                          /* 2/3 .. 8/3, Q12 */
+        int gd = (int)(((g >> 4) * dq) >> 8), gdd = (int)(((dg >> 4) * dq) >> 8);
+        int o = pm_og, dog = (og - pm_og) >> 5;         /* OUT glides across the block */
+        for (i = 0; i < DN_OUT_FRAMES; i++) {
+            int x0 = in[0] >> 8, x1 = in[1] >> 8, l, r;
+            if (!(i & 1)) {
+                int d = pm_detect(&pm_hp, x0, x1);
+                if (d > peak) peak = d;
+            }
+            if (i < nr)
+                gd += gdd;
+            l = pm_warm(x0, gd);
+            r = pm_warm(x1, gd);
+            o += dog;
+            if (o != 4096) {                            /* OUT, after the grit */
+                l = ((l >> 8) * o) >> 4;
+                r = ((r >> 8) * o) >> 4;
+            }
+            out[0] = (int32_t)((uint32_t)pm_ceil(l) << 8);
+            out[1] = (int32_t)((uint32_t)pm_ceil(r) << 8);
+            in += 2;
+            out += 2;
+        }
+    }
+    pm_og = og;                                         /* where OUT stands for WRM's next block */
     pm_peak = peak;
     if (!pm_wet)
         pm_clean();                                     /* faded out */
@@ -411,7 +465,11 @@ void digipump_comp(int32_t *out, const int32_t *mix, const int16_t *p, int32_t *
     (void)blocks;
     for (i = 0; i < 2 * DN_OUT_FRAMES; i++)
         out[i] = mix[i];
-    pumpdt_params(p);
+#ifndef PC_TEST_PARAMS
+    pumpdt_params(p);                       /* (the emulator's test build: its own words, from the tick) */
+#else
+    (void)p;
+#endif
 }
 
 /* the chain is running (RADS in it, or the compressor or OUT not settled off) */

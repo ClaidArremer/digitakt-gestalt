@@ -64,7 +64,7 @@ with open(out, 'w') as f:
     f.write('/* RADS\'s 512 wave tables, packed for the Digitakt by tools/pack_tables.py (do not edit): each\n'
             ' * table from a byte, its first value in 8 bits, then the steps between neighbours in a canonical\n'
             ' * Huffman code (%d symbols: steps -%d..+%d, and an escape followed by the value in 8 bits). The\n'
-            ' * tables are GESTALT\'s own, made by tools/make_tables.py. */\n' % (ESC + 1, LIM, LIM))
+            ' * tables are traced from the charts in WMD\'s Geiger Counter manuals: WMD\'s design. */\n' % (ESC + 1, LIM, LIM))
     f.write('#define RD_PK_LIM %d\n#define RD_PK_ESC %d\n' % (LIM, ESC))
     f.write('static const unsigned char rd_pk_count[17] = {%s};\n' % ','.join(map(str, count)))
     f.write('static const unsigned char rd_pk_sym[%d] = {%s};\n' % (len(order), ','.join(map(str, order))))

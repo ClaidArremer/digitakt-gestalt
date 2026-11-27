@@ -76,6 +76,14 @@ static void p_crush(int b) { (void)b; set(0x141, 127, 30, 127, 127, 127, 127); }
 static void p_outonly(int b) { (void)b; set(0, 24, 127, 127, 0, 0, b & 64 ? 16 : 127); }
 static void p_toggle(int b) { (void)b; set((b / 200) & 1 ? 0x23 : 0, 48, 127, 95, (b / 300) & 1 ? 80 : 0, 0, 64); }
 static void p_tables(int b) { set(1 + (b / 20) % 512, 60, 127, 127, 80, 0, 64); }
+/* WARM (GESTALT 1.0) */
+static void p_warm(int b) { (void)b; set(0, 24, 127, 127, 80, 0, 64); digipump_warm = 64; }
+static void p_warmmax(int b) { (void)b; set(0x141, 127, 30, 127, 127, 127, 127); digipump_warm = 127; }
+static void p_warmout(int b) { (void)b; set(0x23, 48, 127, 127, 80, 0, 40); digipump_warm = 96; }
+static void p_warmtoggle(int b) { set(0, 24, 127, 127, 80, 0, b & 128 ? 40 : 100); digipump_warm = (b / 150) & 1 ? 100 : 0; }
+static void p_warmonly(int b) { set(0, 24, 127, 127, 80, 0, 64); digipump_warm = (b / 150) & 1 ? 100 : 0; }
+static void p_warmoutsweep(int b) { set(0, 24, 127, 127, 80, 0, 20 + (b / 20) % 100); digipump_warm = 100; }
+static void p_warmcompoff(int b) { set(0, 24, 127, 127, (b / 300) & 1 ? 80 : 0, 0, 52); digipump_warm = 80; }
 
 int main(void)
 {
@@ -87,6 +95,14 @@ int main(void)
     run("OUT only, jumping -24 / +6 dB", 2.0, p_outonly);
     run("toggling TABLE and COMP", 4.0, p_toggle);
     run("sweeping all tables", 6.0, p_tables);
+    run("COMP 80 WARM 64", 2.0, p_warm);
+    run("worst + WARM 127", 2.0, p_warmmax);
+    run("TABLE 22 + COMP 80 WARM 96 OUT -12", 2.0, p_warmout);
+    run("WARM on / off, OUT jumping", 4.0, p_warmtoggle);
+    run("WARM 80, COMP on / off", 4.0, p_warmcompoff);
+    run("WARM on / off alone", 4.0, p_warmonly);
+    run("WARM 100, OUT turned a step at a time", 4.0, p_warmoutsweep);
+    digipump_warm = 0;
     run("TABLE 22 + COMP 80 4:1 SRR, again", 1.0, p_both);
     in_gain = 0;
     run("then silence: must settle to 0", 3.0, p_both);

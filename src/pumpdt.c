@@ -1,23 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * pumpdt: the GESTALT master page on the Digitakt mk1, OS 1.53 and 1.54.
- * By Robbie. GESTALT is PUMP and RADS in one chain: RADS's Geiger Counter-style wave table
- * destruction (rads.c, in stereo), then the SP-303 Vinyl Sim-style compressor (pump.c), at the
- * master output. The page is the Digitone GESTALT's (pumpctl.c there); what holds it up is core
- * 4.1's master pages (core_mpages) and master output (ev_render_master), as PUMP for Digitakt's.
+ * pumpdt: GESTALT's master pages (RADS and PUMP) on the Digitakt mk1, OS 1.53 and 1.54. By Robbie.
+ * RADS's Geiger Counter-style wave table destruction (rads.c, in stereo), then the SP-303 Vinyl
+ * Sim-style compressor (pump.c), at the master output, held up by core 4.1's master pages
+ * (core_mpages) and master output (ev_render_master). They take the stock compressor's place: its
+ * page, its eight parameters for their settings, and its slot in the render (pump.c, digipump_comp).
  *
- * GESTALT takes the stock compressor's place: its page among the master pages (FUNC + LFO), its
- * eight parameters for its settings, and its slot in the render (pump.c, digipump_comp).
- *
- *   A = TABLE (OFF, 00..FF, 00...FF.), B = DRIVE (into RADS), C = SRR, D = BLEND (RADS's dry /
- *   wet); E = COMP (OFF, then the compressor), F = RATIO (AUTO, 2:1, 3:1, 4:1, 8:1, 10:1, 20:1,
- *   LIMIT), G = REL,
- *   H = OUT (the chain's level, in dB). Press a knob and turn it for big steps; FUNC + turn: each
- *   knob's snap points (TABLE: 16 tables a detent). FUNC + REC / STOP / PLAY: copy, paste, clear.
- *
- * The page: a small screen with the wave table's curve (OFF with TABLE OFF), bouncing with the
- * output's level; the eight controls with their values; a gain-reduction meter. YES: the curve
- * across the page, then a graph of the last 2.8 s of gain reduction. SETTINGS > GLOBAL FX/MIX >
- * GESTALT ANIMATION unticked: no animation and no meter.
+ *   RADS (1/4): A TABLE, B DRIVE, C SRR, D MIX; the curve on a CRT-style screen.
+ *   PUMP (2/4): A COMP, B REL, C WARM, D OUT (RATIO fixed on AUTO); the gain reduction on a CRT.
+ * Press a knob and turn it for big steps; FUNC + turn: each knob's snap points. FUNC + REC / STOP /
+ * PLAY: copy, paste, clear (the page's own settings).
  */
 #include <stdint.h>
 #include "digitakt-mk1/core3.h"
@@ -39,7 +30,7 @@
 #define PC_FRAME      75           /* audio blocks a frame: 1500 / 75 = 20 fps */
 #define PC_FRAME_STILL 750         /* still: 2 fps */
 
-extern int digipump_on, digipump_squash, digipump_pump, digipump_out, digipump_rat;
+extern int digipump_on, digipump_squash, digipump_pump, digipump_out, digipump_rat, digipump_warm;
 extern int digipump_gr, digipump_meter, digipump_lvl;
 extern volatile unsigned digipump_blocks;
 void digipump_owner_sync(void);
@@ -60,6 +51,7 @@ static int clampi(int v, int lo, int hi)
  * ranges (0..127; RAT 0..7; SCS 0..10). Eight are not enough for nine settings in whole steps, so
  * TABLE and SRR use the words' fractions:
  *   THR  COMP (0 OFF)          ATK  TABLE: 63 a table (0 OFF, 1..512), 0 .. 126.0
+ *        GESTALT 1.0: COMP * 128 + WRM       GESTALT 1.0: + 31 (its mark: 0.x has none)
  *   REL  REL (127 - the knob)  MUP  DRIVE
  *   RAT  RATIO, 0..7           SCS  SRR: 2.0 + 1/16 a step, 2.0 .. 9.94 -- and GESTALT's mark:
  *   SCF  OUT                   MIX  BLEND          a word under 2.0 is PUMP for Digitakt's (0 off,
@@ -84,8 +76,9 @@ static int hy_tbl, hy_comp = 80, hy_rstep;  /* TABLE 0 OFF, else the table + 1; 
 static const unsigned char gs_rat_tab[8] = { 0, 1, 23, 39, 76, 88, 126, 127 };   /* 0.2: 8:1 for 6:1 */
 static const char *const rat_names[8] = { "AUT", "2:1", "3:1", "4:1", "8:1", "10:1", "20:1", "LIM" };
 static const char *const rat_long[8] = { "AUTO", "2:1", "3:1", "4:1", "8:1", "10:1", "20:1", "LIMIT" };
-/* TABLE OFF, DRIVE 0 dB, SRR OFF, BLEND 100 %; COMP 80, RATIO AUTO, REL 64 (stored 63), OUT 0 dB */
+/* TABLE OFF, DRIVE 0 dB, SRR OFF, MIX 100 %; COMP 80, RATIO AUTO, REL 64 (stored 63), OUT 0 dB; WRM 0 */
 static const short gs_def[GS_N] = { 0, 24, 127, 127, 80, 0, 63, 64 };
+#define GS_DEF_WRM 0
 /* the stock compressor's defaults (THR .. MIX, whole steps): a kit nothing has touched */
 static const unsigned char cp_stock[8] = { 32, 24, 32, 64, 3, 0, 80, 0 };
 
@@ -95,6 +88,16 @@ static void gs_defaults(void)
 {
     hy_tbl = gs_def[0]; digirads_gan = gs_def[1]; digirads_srt = gs_def[2]; digirads_mix = gs_def[3];
     hy_comp = gs_def[4]; hy_rstep = gs_def[5]; digipump_pump = gs_def[6]; digipump_out = gs_def[7];
+    digipump_warm = GS_DEF_WRM;
+}
+static void gs_def_rads(void)
+{
+    hy_tbl = gs_def[0]; digirads_gan = gs_def[1]; digirads_srt = gs_def[2]; digirads_mix = gs_def[3];
+}
+static void gs_def_pump(void)
+{
+    hy_comp = gs_def[4]; hy_rstep = gs_def[5]; digipump_pump = gs_def[6]; digipump_out = gs_def[7];
+    digipump_warm = GS_DEF_WRM;
 }
 
 /* the settings into the DSP's terms */
@@ -117,11 +120,17 @@ static void gs_decode(const int *w)
     int i, same = 1;
     if (w[W_SCS] >= 2 * 256 - 8) {                  /* GESTALT's */
         gs_ours = 1;
-        hy_comp = gs_r8(w[W_THR]);
+        if (w[W_ATK] % 63 >= 16) {                   /* GESTALT 1.0's: COMP * 128 + WRM */
+            hy_comp = clampi(w[W_THR] >> 7, 0, 127);
+            digipump_warm = w[W_THR] & 127;
+        } else {                                     /* GESTALT's: no WRM */
+            hy_comp = gs_r8(w[W_THR]);
+            digipump_warm = 0;
+        }
         hy_tbl = clampi((w[W_ATK] + 31) / 63, 0, 512);
         digipump_pump = gs_r8(w[W_REL]);
         digirads_gan = gs_r8(w[W_MUP]);
-        hy_rstep = gs_r8(w[W_RAT]) & 7;
+        hy_rstep = 0;                                /* RATIO: always AUTO from 2.0 */
         digirads_srt = clampi((w[W_SCS] - 512 + 8) >> 4, 0, 127);
         digipump_out = gs_r8(w[W_SCF]);
         digirads_mix = gs_r8(w[W_MIX]);
@@ -133,37 +142,51 @@ static void gs_decode(const int *w)
         gs_defaults();
         if (!same) {                                 /* PUMP for Digitakt's */
             hy_comp = gs_r8(w[W_SCS]) ? gs_r8(w[W_THR]) : 0;
+            digipump_warm = gs_r8(w[W_MUP]);         /* PUMP for Digitakt's WRM */
             digipump_pump = gs_r8(w[W_REL]);
-            hy_rstep = gs_r8(w[W_RAT]) & 7;
+            hy_rstep = 0;
             digipump_out = gs_r8(w[W_SCF]);
         }
     }
     gs_apply();
 }
 
-/* Once a block, from the render: the eight words as it has them. They glide to a new value over a
- * few ms (the firmware smooths its parameters), so they are read only once they have stood still
- * for 4 blocks; then, if they are not what we know the kit to hold (a pattern change, a kit
- * reload, GLOBAL FX/MIX), they are the settings. While a knob turns, the page's are. */
+/* Once a block, from the render: the eight words as it has them. The firmware glides them to a new
+ * value, creeping the last few steps one at a time (measured in digiemu: up to 36 blocks for the last
+ * step), so a word that stands still for a moment may not have arrived. So: after our own edit, wait
+ * (up to 2 s) until the words are exactly what we wrote; otherwise (a pattern change, a kit reload,
+ * GLOBAL FX/MIX) read them only once they have stood still for GS_STILL blocks, and then, if they are
+ * not what we know the kit to hold, they are the settings. */
+#define GS_STILL 120                        /* 80 ms */
+#define GS_WAIT  3000                       /* 2 s */
+static int gs_wait;                         /* blocks left to wait for our edit to arrive */
 const int16_t *gs_p;                        /* where the render reads them (for the emulator's checks) */
 void pumpdt_params(const int16_t *p)
 {
-    int i, moved = 0;
+    int i, moved = 0, same = 1;
     gs_p = p;
     for (i = 0; i < GS_N; i++)
         if (p[i] != gs_last[i]) {
             gs_last[i] = p[i];
             moved = 1;
         }
+    for (i = 0; i < GS_N; i++)
+        if (gs_last[i] != gs_kit[i])
+            same = 0;
+    if (gs_wait > 0) {                      /* our edit gliding in */
+        gs_still = 0;
+        if (same)
+            gs_wait = 0;
+        else
+            gs_wait--;
+        return;
+    }
     if (moved) {
         gs_still = 0;
         return;
     }
-    if (gs_still < 4 && ++gs_still == 4) {
-        for (i = 0; i < GS_N; i++)
-            if (gs_last[i] != gs_kit[i])
-                moved = 1;
-        if (moved || !gs_seen) {
+    if (gs_still < GS_STILL && ++gs_still == GS_STILL) {
+        if (!same || !gs_seen) {
             for (i = 0; i < GS_N; i++)
                 gs_kit[i] = gs_last[i];
             gs_decode(gs_kit);
@@ -175,8 +198,8 @@ void pumpdt_params(const int16_t *p)
 /* the words for the settings now */
 static void gs_words(int *w)
 {
-    w[W_THR] = hy_comp << 8;
-    w[W_ATK] = hy_tbl * 63;
+    w[W_THR] = hy_comp * 128 + (digipump_warm & 127);
+    w[W_ATK] = hy_tbl * 63 + 31;                     /* + 31: GESTALT 1.0's layout */
     w[W_REL] = digipump_pump << 8;
     w[W_MUP] = digirads_gan << 8;
     w[W_RAT] = (hy_rstep & 7) << 8;
@@ -227,6 +250,8 @@ static void gs_commit(void *view)
             gs_kit[i] = w[i];
         }
     gs_ours = 1;
+    gs_wait = GS_WAIT;                           /* ignore the words until they arrive */
+    gs_still = 0;
     gs_apply();
 }
 
@@ -383,11 +408,10 @@ static void m_itoa(char *b, int v)
 }
 
 /* The animation's state, moved on by pumpdt_tick */
-#define PC_HIST 56                          /* graph: 2 px a redraw, 2.8 s */
+#define PC_HIST 60                          /* graph: 2 px a redraw, 3 s */
 static unsigned char pc_hist[PC_HIST];      /* gain reduction per redraw, dB */
 static int pc_hpos;
 static int pc_gr_db, pc_pk_db, pc_pk_hold;  /* the meter, its peak and hold */
-static int pc_graph;                        /* YES: 0 the controls, 1 the table, 2 the graph */
 static int pc_amp = 256;                    /* the curve's bounce, Q8 of its full height */
 static int pc_db(int lu) { return lu > 0 ? (lu * 385) >> 14 : 0; }   /* lu -> dB */
 
@@ -414,6 +438,14 @@ static void pc_meter_step(void)
     extern int digipump_grpk;
     int d = digipump_on ? pc_db(digipump_grpk) : 0, a;
     digipump_grpk = 0;
+#ifdef PC_TEST_CURVE
+    {                                           /* the emulator runs no audio: a kick's pumping */
+        static int t;
+        int ph = t++ % 10;
+        d = digipump_on ? (ph < 1 ? 4 : 16 - ph * 15 / 10 > 0 ? 16 - ph * 15 / 10 : 0) : 0;
+        if (ph == 0) d = 16;
+    }
+#endif
     pc_gr_db = d;
     if (d >= pc_pk_db) {
         pc_pk_db = d;
@@ -432,29 +464,6 @@ static void pc_meter_step(void)
     }
     digipump_lvl = 0;
     pc_amp = a >= pc_amp ? a : (pc_amp - a > 32 ? pc_amp - 32 : a);
-}
-
-/* the meter: 12 segments of 2 dB from the top, a peak tick, the dB below */
-static void m_meter(void)
-{
-    char b[6];
-    int i, pi;
-    m_ctext(124, 12, "GR");
-    for (i = 0; i < 12; i++) {
-        int y = 21 + i * 3;
-        if (pc_gr_db > i * 2 + 1)
-            m_fill(121, y, 126, y + 1, 1);
-        else {
-            m_px(121, y, 1);
-            m_px(126, y, 1);
-        }
-    }
-    pi = pc_pk_db / 2;
-    if (pi > 11) pi = 11;
-    if (pc_pk_db > 1)
-        m_fill(120, 22 + pi * 3, 127, 22 + pi * 3, 1);
-    m_itoa(b, pc_gr_db);
-    m_ctext(124, 56, b);
 }
 
 /* OUT in tenths of a dB: 64 = 0, 0.5 dB a step below, 6/63 dB above */
@@ -543,6 +552,11 @@ static void rs_signed(char *b, int v)        /* "+12", "0", "-6" */
 }
 
 /* ---- the controls --------------------------------------------------------- */
+/* Each control by its id: RADS's page 1 TABLE, 2 DRIVE, 3 SRR, 4 MIX; PUMP's page 5 COMP, 6 RATIO, 7 REL,
+ * 8 OUT, 9 WRM. The knobs (A..H) to the ids, a page each: */
+static const unsigned char pg_pump_ids[8] = { 5, 7, 9, 8, 5, 7, 9, 8 };  /* A/E COMP B/F REL C/G WARM D/H OUT */
+static const unsigned char pg_rads_ids[8] = { 1, 2, 3, 4, 1, 2, 3, 4 };  /* A/E TABLE B/F DRIVE C/G SRR D/H MIX */
+
 /* the knob's value, 0..its maximum (REL: the knob, 127 - the stored value) */
 static int hy_get(int id)
 {
@@ -554,6 +568,7 @@ static int hy_get(int id)
     case 5: return hy_comp;
     case 6: return hy_rstep;
     case 7: return 127 - digipump_pump;
+    case 9: return digipump_warm;
     default: return digipump_out;
     }
 }
@@ -568,6 +583,7 @@ static void hy_set(int id, int v)
     case 5: hy_comp = clampi(v, 0, 127); break;
     case 6: hy_rstep = clampi(v, 0, 7); break;
     case 7: digipump_pump = 127 - clampi(v, 0, 127); break;
+    case 9: digipump_warm = clampi(v, 0, 127); break;
     default: digipump_out = clampi(v, 0, 127); break;
     }
 }
@@ -601,7 +617,7 @@ static void hy_cellval(char *b, int id)
                              b[2] = (char)('0' + (v / 10) % 10); b[3] = 'K'; b[4] = 0; }
         else { m_itoa(b, (v + 50) / 100); rs_cat(b, "K"); }
         return;
-    case 4:                                         /* BLEND: OFF, % */
+    case 4:                                         /* MIX: OFF, % */
         if (!digirads_mix) { rs_cat(b, "OFF"); return; }
         m_itoa(b, (digirads_mix * 100 + 63) / 127); rs_cat(b, "%");
         return;
@@ -614,6 +630,9 @@ static void hy_cellval(char *b, int id)
     case 7:
         m_itoa(b, 127 - digipump_pump);
         return;
+    case 9:                                         /* WRM: OFF, 1..127 */
+        if (!digipump_warm) rs_cat(b, "OFF"); else m_itoa(b, digipump_warm);
+        return;
     default:                                        /* OUT: whole dB, signed */
         v = pc_out_tenths(digipump_out);
         rs_signed(b, (v + (v < 0 ? -5 : 5)) / 10);
@@ -622,79 +641,88 @@ static void hy_cellval(char *b, int id)
     }
 }
 
-static const char *const hy_lab[8] = { "TABLE", "DRIVE", "SRR", "BLEND", "COMP", "RATIO", "REL", "OUT" };
+static const char *const hy_lab[10] = { 0, "TABLE", "DRIVE", "SRR", "MIX", "COMP", "RATIO", "REL", "OUT", "WARM" };
 
-/* a cell: its name, its value and a bar (OUT's grows from the middle, 0 dB) */
-static void hy_cell(int x, int y, int id)
+/* ---- Both pages: a little CRT on top, the four controls under it, each under its knob's column
+ * (A-D), the name above and the value below ---- */
+static void crt_frame(int x0, int y0, int x1, int y1)
 {
-    char b[8];
-    int cx = x + 8, v = hy_get(id), vmax = id == 1 ? 512 : id == 6 ? 7 : 127;
-    m_ctext(cx, y, hy_lab[id - 1]);
-    hy_cellval(b, id);
-    m_ctext(cx, y + 8, b);
-    m_fill(x, y + 18, x + 16, y + 18, 1);          /* the track */
-    if (id == 8) {
-        int c = x + 8, e = x + 8 + ((v - 64) * 8) / 64;
-        m_fill(c, y + 16, e, y + 18, 1);
-        m_fill(c, y + 16, c, y + 19, 1);
-    } else {
-        m_fill(x, y + 16, x + (v * 16) / vmax, y + 18, 1);
-    }
+    int x, y;
+    /* the glass bulges: the edges bow out a pixel towards their middles, the corners round off */
+    m_fill(x0 + 12, y0, x1 - 12, y0, 1);      m_fill(x0 + 12, y1, x1 - 12, y1, 1);
+    m_fill(x0 + 4, y0 + 1, x0 + 11, y0 + 1, 1); m_fill(x1 - 11, y0 + 1, x1 - 4, y0 + 1, 1);
+    m_fill(x0 + 4, y1 - 1, x0 + 11, y1 - 1, 1); m_fill(x1 - 11, y1 - 1, x1 - 4, y1 - 1, 1);
+    m_fill(x0, y0 + 8, x0, y1 - 8, 1);         m_fill(x1, y0 + 8, x1, y1 - 8, 1);
+    m_fill(x0 + 1, y0 + 4, x0 + 1, y0 + 7, 1); m_fill(x1 - 1, y0 + 4, x1 - 1, y0 + 7, 1);
+    m_fill(x0 + 1, y1 - 7, x0 + 1, y1 - 4, 1); m_fill(x1 - 1, y1 - 7, x1 - 1, y1 - 4, 1);
+    m_px(x0 + 2, y0 + 3, 1); m_px(x0 + 3, y0 + 2, 1); m_px(x1 - 2, y0 + 3, 1); m_px(x1 - 3, y0 + 2, 1);
+    m_px(x0 + 2, y1 - 3, 1); m_px(x0 + 3, y1 - 2, 1); m_px(x1 - 2, y1 - 3, 1); m_px(x1 - 3, y1 - 2, 1);
+    /* the graticule: a dotted centre line and a dot grid, as on a scope's glass */
+    for (x = x0 + 4; x < x1 - 3; x += 2)
+        m_px(x, (y0 + y1) / 2, 1);
+    for (x = x0 + 16; x < x1 - 8; x += 16)
+        for (y = y0 + 4; y < y1 - 3; y += 4)
+            m_px(x, y, 1);
 }
 
-static void hy_cells(void)
+
+#define PG_X0 1
+#define PG_Y0 12
+#define PG_X1 126
+#define PG_Y1 44
+static void pg_controls(const unsigned char *ids)
 {
-    int x0 = 32, dx = 23, i;                    /* room between the five-letter names */
+    char b[8];
+    int i;
     for (i = 0; i < 4; i++) {
-        hy_cell(x0 + i * dx, 13, i + 1);
-        hy_cell(x0 + i * dx, 37, i + 5);
+        int cx = 16 + i * 32;
+        m_ctext(cx, 46, hy_lab[ids[i]]);
+        hy_cellval(b, ids[i]);
+        m_ctext(cx, 54, b);
     }
 }
-
-/* the last 2.8 s of gain reduction, hanging from the top line; dotted lines at 6, 12 and
- * 18 dB; the compressor's settings under it */
-static void m_graph(void)
+static void pg_off(void)
 {
-    char b[8];
-    int i, k, x;
-    m_fill(1, 12, 112, 12, 1);
-    for (k = 6; k <= 18; k += 6)
-        for (x = 1; x < 112; x += 4)
-            m_px(x, 12 + (k * 34) / 24, 1);
-    for (i = 0; i < PC_HIST; i++) {
-        int d = pc_hist[(pc_hpos + i) % PC_HIST];
-        if (d > 24) d = 24;
-        m_fill(1 + 2 * i, 12, 2 + 2 * i, 12 + (d * 34) / 24, 1);
-    }
-    x = 1;
-    for (i = 5; i <= 7; i++) {
-        m_text(x, 55, hy_lab[i - 1]); x += m_w(hy_lab[i - 1]) + 3;
-        hy_cellval(b, i); m_text(x, 55, b); x += m_w(b) + 6;
-    }
+    int cx = (PG_X0 + PG_X1) / 2, cy = (PG_Y0 + PG_Y1) / 2;
+    m_fill(cx - 11, cy - 5, cx + 11, cy + 5, 0);
+    m_ctext(cx, cy - 3, "OFF");
 }
 
-static void pc_page(void *bmp)
+/* PUMP: the last 3 s of gain reduction as a scope trace, two pixels thick, hanging from the top of
+ * the glass (0 dB) down to 24 dB at the bottom, the newest on the right */
+static void pump_page(void)
 {
-    char b[8];
-    (void)bmp;
+    int i, py = -1, top = PG_Y0 + 6, h = (PG_Y1 - 5) - top;
     dg_fill(0, 0, 127, DG_TOP - 1, 0);
-    if (!pc_still() && pc_graph == 1) {             /* YES: the curve, big */
-        rs_screen(1, 12, 126, 54);
-        hy_cellval(b, 1);
-        m_text(2, 56, "GESTALT");
-        m_rtext(126, 56, b);
-        return;
+    crt_frame(PG_X0, PG_Y0, PG_X1, PG_Y1);
+    if (!hy_comp) {
+        pg_off();
+    } else {
+        for (i = 0; i < PC_HIST; i++) {
+            int d = pc_hist[(pc_hpos + i) % PC_HIST], x = PG_X0 + 3 + 2 * i, y;
+            if (d > 24) d = 24;
+            y = top + (d * h) / 24;
+            if (py >= 0 && py != y)                 /* joined up, as a beam would be */
+                m_fill(x, py < y ? py : y, x + 1, py < y ? y : py, 1);
+            m_fill(x, y, x + 1, y + 1, 1);
+            py = y;
+        }
     }
-    if (!pc_still() && pc_graph == 2) {             /* YES again: the graph */
-        m_graph();
-        m_meter();
-        return;
+    pg_controls(pg_pump_ids);
+}
+
+/* RADS: the wave table's curve */
+static void rads_page(void)
+{
+    dg_fill(0, 0, 127, DG_TOP - 1, 0);
+    crt_frame(PG_X0, PG_Y0, PG_X1, PG_Y1);
+    if (!hy_tbl) {
+        pg_off();
+    } else {                                        /* the trace, two pixels thick: its glow */
+        rs_curve(PG_X0 + 3, PG_Y0 + 3, PG_X1 - 3, PG_Y1 - 4);
+        rs_curve(PG_X0 + 3, PG_Y0 + 4, PG_X1 - 3, PG_Y1 - 3);
     }
-    rs_screen(1, 13, 27, 50);
-    m_text(0, 57, "GESTALT");               /* under the screen, below the COMP bar */
-    hy_cells();
-    if (!pc_still())                                /* no meter when still: nothing moves */
-        m_meter();
+    pg_controls(pg_rads_ids);
 }
 
 /* FUNC + turn: to the next of the knob's snap points that way (on the knob's value) */
@@ -702,12 +730,14 @@ static const unsigned char hy_snap_comp[] = { 0, 32, 64, 80, 96, 127 };
 static const unsigned char hy_snap_rat[] = { 0, 1, 2, 3, 4, 5, 6, 7 };         /* RATIO: every step */
 static const unsigned char hy_snap_rel[] = { 0, 32, 64, 96, 127 };
 static const unsigned char hy_snap_out[] = { 16, 40, 52, 58, 64, 96, 127 };     /* -24, -12, -6, -3, 0, +3, +6 dB */
-static const unsigned char *const hy_snaps[9] = {
+static const unsigned char hy_snap_wrm[] = { 0, 32, 64, 96, 127 };
+static const unsigned char *const hy_snaps[10] = {
     0, 0, rd_snap_gain, rd_snap_srr, rd_snap_mix, hy_snap_comp, hy_snap_rat, hy_snap_rel, hy_snap_out,
+    hy_snap_wrm,
 };
-static const unsigned char hy_nsnaps[9] = {
+static const unsigned char hy_nsnaps[10] = {
     0, 0, sizeof rd_snap_gain, sizeof rd_snap_srr, sizeof rd_snap_mix, sizeof hy_snap_comp,
-    sizeof hy_snap_rat, sizeof hy_snap_rel, sizeof hy_snap_out,
+    sizeof hy_snap_rat, sizeof hy_snap_rel, sizeof hy_snap_out, sizeof hy_snap_wrm,
 };
 static int hy_snap(int id, int v, int d)
 {
@@ -726,38 +756,60 @@ static int hy_snap(int id, int v, int d)
 }
 
 
-/* ---- core 4.1's master page ------------------------------------------------- */
+/* ---- core 4.1's master pages: PUMP (where the stock compressor was), then RADS (FUNC + LFO again) ---- */
 
 /* draw(view, bmp), after the stock draw (the title bar). The screen's bitmap:
  * +4 width, +8 height, +12 longs a column, +16 the pixels: 128 columns of two
  * longs, bit 31 of a column's first long its row 0 (the bottom), the same
  * bytes the Digitone's frame buffer has, so the Digitone's drawing runs as
  * it is. Any other shape: the values in the stock's text. */
-static void pumpdt_draw(void *view, void *bmp)
+static int pc_bmp_ok(void *bmp)
 {
     char *b = (char *)bmp;
-    pc_view = view;
     if (*(int32_t *)(b + 4) != 128 || *(int32_t *)(b + 8) != 64 ||
         *(int32_t *)(b + 12) != 2 || !*(unsigned char **)(b + 16)) {
         fw_fillrect(bmp, 0, 0, 127, DG_TOP - 1, 0);
-        fw_textf(bmp, fw_font5, 2, 40, -1, "GESTALT TABLE %d DRIVE %d SRR %d BLEND %d",
-                 hy_tbl, digirads_gan, digirads_srt, digirads_mix);
-        fw_textf(bmp, fw_font5, 2, 24, -1, "COMP %d RATIO %s REL %d OUT %d",
-                 hy_comp, rat_names[hy_rstep & 7], 127 - digipump_pump, digipump_out);
-        return;
+        return 0;
     }
     dg_fb = *(unsigned char **)(b + 16);
-    pc_page(bmp);
+    return 1;
 }
 
+static void pump_draw(void *view, void *bmp)
+{
+    pc_view = view;
+    if (!pc_bmp_ok(bmp)) {
+        fw_textf(bmp, fw_font5, 2, 32, -1, "PUMP COMP %d REL %d WARM %d OUT %d", hy_comp,
+                 127 - digipump_pump, digipump_warm, digipump_out);
+        return;
+    }
+    pump_page();
+}
+
+static void rads_draw(void *view, void *bmp)
+{
+    pc_view = view;
+    if (!pc_bmp_ok(bmp)) {
+        fw_textf(bmp, fw_font5, 2, 32, -1, "RADS TABLE %d DRIVE %d SRR %d MIX %d",
+                 hy_tbl, digirads_gan, digirads_srt, digirads_mix);
+        return;
+    }
+    rads_page();
+}
+
+struct core_mpage radsdt_page;
 static int pc_shown(void)
 {
     void *v = core_mview;
-    return v && core_mpage_shown(v) == &pumpdt_page;
+    struct core_mpage *p;
+    if (!v)
+        return 0;
+    p = core_mpage_shown(v);
+    return p == &pumpdt_page || p == &radsdt_page;
 }
 
 /* ev_tick: RADS in or out of the chain, and a frame every 75 audio blocks (20 a second; still, 2)
- * while the page is on the screen */
+ * while a page is on the screen */
 void pumpdt_tick(void *ctrl)
 {
     unsigned blk = digipump_blocks, d = blk - pc_blk_last;
@@ -805,6 +857,9 @@ static int pc_move(int v, int d, int fast)
     return clampi(v, 0, 127);
 }
 
+/* OUT every 3 dB, -32 to +6 (0.5 dB a step below 0 dB, 6/63 dB above) */
+static const unsigned char pc_out3[] = { 0, 4, 10, 16, 22, 28, 34, 40, 46, 52, 58, 64, 96, 127 };
+
 /* one step a detent (16 counts on the Digitakt) */
 static int pc_steps(int id, int d)
 {
@@ -848,8 +903,8 @@ static void rs_num(char *b, int v) { while (*b) b++; m_itoa(b, v); }
 /* the knobs' stock-style drop-downs */
 static void hy_popup(void *view, int id)
 {
-    static const char *const nm[9] = { 0, "Table", "Drive", "Rate", "Blend", "Comp", "Ratio",
-                                       "Release", "Out" };
+    static const char *const nm[10] = { 0, "Table", "Drive", "Rate", "Mix", "Comp", "Ratio",
+                                        "Release", "Out", "Warmth" };
     char b[16];
     int v, a;
     b[0] = 0;
@@ -879,26 +934,29 @@ static void hy_popup(void *view, int id)
         rs_cat(b, "dB");
         break;
     default:
-        hy_cellval(b, id);                          /* Table=0A., Blend=50%, Comp=80 */
+        hy_cellval(b, id);                          /* Table=0A., Mix=50%, Comp=80, Warmth=OFF */
         break;
     }
     pc_pop(view, nm[id], b);
 }
 
-/* enc(view, event): +12 knob 1-8 = A-H (9 LEVEL), +16 the turn */
-static int32_t pumpdt_enc(void *view, void *ev)
+/* enc(view, event): +12 knob 1-8 = A-H (9 LEVEL), +16 the turn; ids from the page's knob map */
+static int32_t pc_enc(void *view, void *ev, const unsigned char *ids)
 {
-    int id = *(int32_t *)((char *)ev + 12);
+    int knob = *(int32_t *)((char *)ev + 12);
     int delta = *(int32_t *)((char *)ev + 16);
-    int d, v, fast;
-    if (id < 1 || id > 8)
+    int d, v, fast, id;
+    if (knob < 1 || knob > 8)
         return 0;                               /* LEVEL: the stock's */
+    id = ids[knob - 1];
+    if (!id)
+        return 1;                               /* a knob with nothing on it */
     d = pc_steps(id, delta);
     if (!d)
         return 1;
     if (!gs_seen)
         return 1;                               /* the render has not handed the settings over */
-    fast = !pc_func && pc_push[id - 1];         /* press + turn: big steps */
+    fast = !pc_func && pc_push[knob - 1];       /* press + turn: big steps */
     v = hy_get(id);
     if (id == 1) {                              /* TABLE: a table a detent; press + turn or FUNC +
                                                  * turn 16 (a row of the chart: 0A -> 1A); OFF first */
@@ -910,6 +968,17 @@ static int32_t pumpdt_enc(void *view, void *ev)
         v = clampi(v + d, 0, 7);
     } else if (pc_func) {                       /* FUNC + turn: the next snap point */
         v = hy_snap(id, v, d > 0 ? 1 : -1);
+    } else if (fast && id == 8) {               /* OUT: press + turn in 3 dB steps, both sides of 0 dB */
+        int k, n;
+        for (n = d > 0 ? d : -d; n > 0; n--) {
+            if (d > 0) {
+                for (k = 0; k < (int)sizeof pc_out3 && pc_out3[k] <= v; k++) ;
+                if (k < (int)sizeof pc_out3) v = pc_out3[k];
+            } else {
+                for (k = (int)sizeof pc_out3 - 1; k >= 0 && pc_out3[k] >= v; k--) ;
+                if (k >= 0) v = pc_out3[k];
+            }
+        }
     } else {
         v = pc_move(v, d, fast);
     }
@@ -919,44 +988,59 @@ static int32_t pumpdt_enc(void *view, void *ev)
     fw_invalidate(view);
     return 1;
 }
+static int32_t pump_enc(void *view, void *ev) { return pc_enc(view, ev, pg_pump_ids); }
+static int32_t rads_enc(void *view, void *ev) { return pc_enc(view, ev, pg_rads_ids); }
 
-/* Copy, paste, clear: FUNC + REC, STOP or PLAY on our page (and core's CLEAR, FUNC + held LFO +
- * PLAY), with a drop-down saying what was done */
-static int pc_clip[GS_N], pc_clip_have;
-static int *const gs_vals[GS_N] = { &hy_tbl, &digirads_gan, &digirads_srt, &digirads_mix,
-                                    &hy_comp, &hy_rstep, &digipump_pump, &digipump_out };
+/* Copy, paste, clear: FUNC + REC, STOP or PLAY on a page (and core's CLEAR, FUNC + held LFO + PLAY),
+ * that page's settings, with a drop-down saying what was done */
+static int pc_clip_p[5], pc_clip_r[4], pc_have_p, pc_have_r;
+static int *const pc_vals_p[5] = { &hy_comp, &hy_rstep, &digipump_pump, &digipump_warm, &digipump_out };
+static int *const pc_vals_r[4] = { &hy_tbl, &digirads_gan, &digirads_srt, &digirads_mix };
 
-static void pumpdt_clear(void *view)
+static void pump_clear(void *view)
 {
-    gs_defaults();
+    gs_def_pump();
+    gs_commit(view);
+    fw_invalidate(view);
+}
+static void rads_clear(void *view)
+{
+    gs_def_rads();
     gs_commit(view);
     fw_invalidate(view);
 }
 
-static int pc_copypaste(void *view, int key)
+static int pc_copypaste(void *view, int key, int rads)
 {
-    int i;
+    int i, n = rads ? 4 : 5, *clip = rads ? pc_clip_r : pc_clip_p, *have = rads ? &pc_have_r : &pc_have_p;
+    int *const *vals = rads ? pc_vals_r : pc_vals_p;
+    const char *nm = rads ? "RADS" : "PUMP";
+    char m[32];
+    m[0] = 0;
+    rs_cat(m, nm);
     if (key == DT_K_REC) {
-        for (i = 0; i < GS_N; i++)
-            pc_clip[i] = *gs_vals[i];
-        pc_clip_have = 1;
-        pc_msg(view, "GESTALT settings copied");
+        for (i = 0; i < n; i++)
+            clip[i] = *vals[i];
+        *have = 1;
+        rs_cat(m, " settings copied");
+        pc_msg(view, m);
         return 1;
     }
     if (key == DT_K_STOP) {
-        if (!pc_clip_have) {
+        if (!*have) {
             pc_msg(view, "Nothing to paste");
             return 1;
         }
-        for (i = 0; i < GS_N; i++)
-            *gs_vals[i] = pc_clip[i];
+        for (i = 0; i < n; i++)
+            *vals[i] = clip[i];
         gs_commit(view);
-        pc_msg(view, "GESTALT settings pasted");
+        rs_cat(m, " settings pasted");
     } else {
-        gs_defaults();
+        if (rads) gs_def_rads(); else gs_def_pump();
         gs_commit(view);
-        pc_msg(view, "GESTALT settings cleared");
+        rs_cat(m, " settings cleared");
     }
+    pc_msg(view, m);
     fw_invalidate(view);
     return 1;
 }
@@ -974,35 +1058,27 @@ int pumpdt_evkey(void *brain, void *ev)
     return 0;
 }
 
-/* key(view, event), while the page is up: YES cycles the views; FUNC + REC / STOP / PLAY copy,
- * paste, clear. Everything else is the stock's. */
-static int32_t pumpdt_key(void *view, void *ev)
+/* key(view, event), while a page is up: FUNC + REC / STOP / PLAY copy, paste, clear its settings.
+ * Everything else is the stock's (FUNC + LFO: the next master page). */
+static int32_t pc_key(void *view, void *ev, int rads)
 {
     int id = *(int32_t *)((char *)ev + 12);
     int flags = *(int32_t *)((char *)ev + 16);
     int press = (flags & 1) && !(flags & 0x10) && !(flags & 8);
     if ((id == DT_K_REC || id == DT_K_STOP || id == DT_K_PLAY) && pc_func) {
         if (press && gs_seen)
-            return pc_copypaste(view, id);
+            return pc_copypaste(view, id, rads);
         return 1;                               /* its release and repeats: ours too */
     }
-    if (id != DT_K_YES || (flags & 2) || pc_func)
-        return 0;                               /* FUNC + YES: the stock's (TEMP SAVE) */
-    if (press) {
-        if (pc_still()) {
-            pc_msg(view, "Animation off: SETTINGS");
-        } else {
-            static const char *const vn[3] = { "CONTROLS", "TABLE", "GRAPH" };
-            pc_graph = (pc_graph + 1) % 3;
-            pc_pop(view, "View", vn[pc_graph]);
-            pc_due = 0;
-            fw_invalidate(view);
-        }
-    }
-    return 1;
+    return 0;
 }
+static int32_t pump_key(void *view, void *ev) { return pc_key(view, ev, 0); }
+static int32_t rads_key(void *view, void *ev) { return pc_key(view, ev, 1); }
 
-/* in the stock compressor's place: after it, and pc_drop_comp takes it out */
+/* in the stock compressor's place: after it (pc_drop_comp takes it out), PUMP first, then RADS */
 struct core_mpage pumpdt_page = {
-    11, "GESTALT", "Gestalt", pumpdt_draw, pumpdt_key, pumpdt_enc, 0, 0, pumpdt_clear
+    11, "PUMP", "PUMP", pump_draw, pump_key, pump_enc, 0, 0, pump_clear
+};
+struct core_mpage radsdt_page = {
+    11, "RADS", "RADS", rads_draw, rads_key, rads_enc, 0, 0, rads_clear
 };

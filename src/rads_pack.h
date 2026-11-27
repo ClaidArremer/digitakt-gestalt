@@ -1,7 +1,7 @@
 /* RADS's 512 wave tables, packed for the Digitakt by tools/pack_tables.py (do not edit): each
  * table from a byte, its first value in 8 bits, then the steps between neighbours in a canonical
  * Huffman code (32 symbols: steps -15..+15, and an escape followed by the value in 8 bits). The
- * tables are GESTALT's own, made by tools/make_tables.py. */
+ * tables are traced from the charts in WMD's Geiger Counter manuals: WMD's design. */
 #define RD_PK_LIM 15
 #define RD_PK_ESC 31
 static const unsigned char rd_pk_count[17] = {0,0,2,1,1,4,7,4,11,2,0,0,0,0,0,0,0};
